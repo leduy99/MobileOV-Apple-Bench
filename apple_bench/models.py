@@ -94,7 +94,7 @@ def source_negative(repo):
 
 
 class Native:
-    def __init__(self, name, repo, assets, device, dtype):
+    def __init__(self, name, repo, assets, device, dtype, *, load_decoder=True):
         from transformers import AutoModel, AutoTokenizer
 
         self.is_long = name.startswith("longsana")
@@ -110,8 +110,8 @@ class Native:
         self.vae_dtype = torch.float32 if self.is_long else dtype
         if not self.is_long:
             self.config.vae.use_causal_encode = False
-        self.vae = get_vae(self.config.vae.vae_type, str(assets["vae"]), device=device,
-                           dtype=self.vae_dtype, config=self.config.vae)
+        self.vae = (get_vae(self.config.vae.vae_type, str(assets["vae"]), device=device,
+                            dtype=self.vae_dtype, config=self.config.vae) if load_decoder else None)
         self.negative_prompt = None if self.is_long else source_negative(repo)
         self.chi = "\n".join(self.config.text_encoder.chi_prompt)
         self.length = self.config.text_encoder.model_max_length

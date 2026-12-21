@@ -1,5 +1,9 @@
 # On-device benchmark handoff
 
+**MacBook Pro M4:** Follow [M4_HANDOFF.md](M4_HANDOFF.md) instead of the generic
+commands below. It defines the agreed order, M4 launcher, optional Core ML
+probe and first checkpoint to send back. Do not run both workflows.
+
 You are collecting Apple Silicon **Mac** latency for Duy. Do not train, use
 cloud compute, install system packages, run anything with `sudo`, change OS
 settings, upload results, or delete model caches without the Mac owner's request.

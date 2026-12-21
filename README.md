@@ -4,9 +4,10 @@ Measure **text prompt to decoded RGB video** and transformer block timings on a
 real Apple Silicon Mac. This is a performance benchmark, not VBench, training,
 or a claim about iPhone latency. No credentials or private checkpoints are needed.
 
-**Running for Duy? Read [AGENTS.md](AGENTS.md) first.** It contains exact commands,
-ordered stop/go criteria, and instructions for returning results. Run one model
-at a time. You do not need to install Xcode for the PyTorch/MPS benchmark.
+**Running for Duy on a MacBook Pro M4? Follow [M4_HANDOFF.md](M4_HANDOFF.md).**
+It contains exact commands and stop/go criteria. Generic instructions are in
+[AGENTS.md](AGENTS.md). Run one model at a time. Xcode is optional for the
+PyTorch/MPS benchmark.
 
 | Runner | What it measures |
 | --- | --- |
@@ -52,8 +53,13 @@ LongSANA pair for a same-sampler depth ablation.
 
 ## iPhone and INT8
 
-This repo does not contain a working iOS app, Core ML exports, or INT8 model
-artifacts. Never label these MPS measurements as iPhone, ANE, or INT8 results.
+The optional `apple_bench.coreml_block` probe exports the first LongSANA block
+from the same pinned checkpoint in both Core ML FP16 and W8 (weight-only INT8).
+It captures inputs before the first cache update and only accepts timings if
+both packages pass an output parity check. W8 compresses eligible linear and
+convolution weights. This repo does not contain a working iOS app or a
+whole-pipeline Core ML/INT8 export. Never label MPS measurements as iPhone, ANE,
+or INT8 results; never label block-probe measurements as end-to-end.
 For a cross-device follow-up, export the **same** trained graph/state layout as
 Core ML packages, validate per-component numerical parity first, then run the
 same packages and input shapes on the Mac and a physical iPhone in a release
