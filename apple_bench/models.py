@@ -112,6 +112,10 @@ class Native:
             self.config.vae.use_causal_encode = False
         self.vae = (get_vae(self.config.vae.vae_type, str(assets["vae"]), device=device,
                             dtype=self.vae_dtype, config=self.config.vae) if load_decoder else None)
+        if self.vae is not None:
+            decoder = self.vae.model.decoder if self.is_long else None
+            portable.drain_after([*decoder.middle, *decoder.upsamples, decoder.head] if self.is_long
+                                 else portable.ltx_decoder_layers(self.vae))
         self.negative_prompt = None if self.is_long else source_negative(repo)
         self.chi = "\n".join(self.config.text_encoder.chi_prompt)
         self.length = self.config.text_encoder.model_max_length
@@ -122,6 +126,7 @@ class Native:
             "dit_dtype": str(dtype), "text_dtype": str(dtype), "vae_dtype": str(self.vae_dtype),
             "sampler": "LongLive flow Euler" if self.is_long else "native DPM Solver (base SV2 checkpoint)",
             "cfg": 1 if self.is_long else 8, "motion_score": 10 if self.is_long else SV2_MOTION,
+            "vae_gpu_drain": "after each decoder layer",
         }
 
     @property
@@ -184,11 +189,13 @@ class DiffusersLTX:
             raise ValueError("This run requires the SANA 720p LTX VAE, not the 480p WanVAE")
         self.pipe.vae.to(dtype=torch.float32)
         self.pipe.to(device)
+        portable.drain_after(portable.ltx_decoder_layers(self.pipe.vae))
         self.pipe.set_progress_bar_config(disable=True)
         self.info = {"dit_parameters": sum(p.numel() for p in self.pipe.transformer.parameters()),
                      "blocks": len(self.blocks), "dit_dtype": str(dtype), "text_dtype": str(dtype),
                      "vae_dtype": "torch.float32", "sampler": type(self.pipe.scheduler).__name__,
-                     "cfg": 6, "motion_score": 30}
+                     "cfg": 6, "motion_score": 30,
+                     "vae_gpu_drain": "after each decoder layer"}
 
     @property
     def blocks(self):

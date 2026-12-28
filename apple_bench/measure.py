@@ -35,9 +35,17 @@ class Meter:
                                "cache_update": bool(kwargs.get("save_kv_cache", False))})
 
         handle = module.register_forward_pre_hook(observe, with_kwargs=True)
-        timings = []
+        timings, patched = [], []
         try:
             for index, block in enumerate(self.blocks):
+                if hasattr(block, "forward_attn_sublayer"):
+                    # SV2 inference calls the two halves directly, so module hooks never
+                    # fire. One sample is their sum; residual mixing between is excluded.
+                    for name in ("forward_attn_sublayer", "forward_mlp_sublayer"):
+                        setattr(block, name, self._timed_half(getattr(block, name), index, "attn" in name))
+                        patched.append((block, name))
+                    continue
+
                 def begin(_module, _args, i=index):
                     self.sync()
                     self.block_times[i].append({"start": time.perf_counter()})
@@ -56,6 +64,23 @@ class Meter:
             handle.remove()
             for hook in timings:
                 hook.remove()
+            for block, name in patched:
+                delattr(block, name)
+
+    def _timed_half(self, method, index, first):
+        def timed(hidden, *args, **kwargs):
+            self.sync()
+            start = time.perf_counter()
+            result = method(hidden, *args, **kwargs)
+            self.sync()
+            seconds = time.perf_counter() - start
+            if first:
+                self.block_times[index].append({"seconds": seconds, "shape": list(hidden.shape),
+                                                "forward": len(self.calls) - 1})
+            else:
+                self.block_times[index][-1]["seconds"] += seconds
+            return result
+        return timed
 
 
 def memory_sample(torch, psutil):

@@ -66,3 +66,21 @@ def pack_rope(model):
         raise ValueError("Unexpected native RoPE table layout")
     for module in tables:
         module.freqs = torch.view_as_real(module.freqs).float()
+
+
+def ltx_decoder_layers(vae):
+    kinds = {"LTX2VideoResnetBlock3d", "LTX2VideoUpsampler3d"}
+    layers = [m for m in vae.decoder.modules() if type(m).__name__ in kinds]
+    if {type(m).__name__ for m in layers} != kinds:
+        raise ValueError("Unrecognized LTX decoder layout")
+    return layers
+
+
+def drain_after(modules, sync=None):
+    """Wait for the GPU after each module so queued Metal scratch memory is released.
+
+    This changes neither operations nor outputs, but its waits are part of the
+    timed latency. Without it a 512x288 Wan decode queues over 20 GiB of scratch.
+    """
+    sync = sync or torch.mps.synchronize
+    return [module.register_forward_hook(lambda *_: sync()) for module in modules]

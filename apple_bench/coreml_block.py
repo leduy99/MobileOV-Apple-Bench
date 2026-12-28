@@ -13,6 +13,7 @@ import torch
 from . import assets
 from .__main__ import PROMPTS, ROOT, dump, host, implementation_hash, require_apple, workload
 from .models import Native
+from .portable import rotate_pairs
 
 
 INPUTS = ("hidden", "condition", "t_mod", "text_mask", "rope")
@@ -28,6 +29,94 @@ class FixedBlock(torch.nn.Module):
     def forward(self, hidden, condition, t_mod, text_mask, rope):
         return self.block(hidden, condition, t_mod, text_mask, self.thw, rope,
                           kv_cache=[None, None, None], save_kv_cache=False)[0]
+
+
+class ScaledRMSNorm(torch.nn.Module):
+    """RMSNorm without squaring raw activations, whose squares exceed the FP16 range.
+
+    Dividing by the per-token peak cancels out, so this equals upstream for any peak.
+    """
+
+    def __init__(self, norm):
+        super().__init__()
+        if norm.norm_dim != -1:
+            raise ValueError("Only last-dimension RMSNorm is supported")
+        self.weight = norm.weight
+        self.root_eps = norm.eps ** .5
+
+    def forward(self, x):
+        peak = x.abs().amax(-1, keepdim=True).clamp_min(self.root_eps)
+        y = x / peak
+        eps = self.root_eps / peak
+        return self.weight * (y * torch.rsqrt((y * y).mean(-1, keepdim=True) + eps * eps))
+
+
+class ScaledInputLinear(torch.nn.Module):
+    """Linear layer returning SCALE times its original output, for use before an RMSNorm.
+
+    With W8 weights the Neural Engine result is only correct if the input is scaled down;
+    scaling the weights does not help. This is consistent with it accumulating
+    input * int8 before applying the weight scale, which exceeds FP16 for inputs near 8000.
+    The following RMSNorm cancels SCALE, except for its epsilon, negligible at these magnitudes.
+    """
+
+    SCALE = 1 / 64
+
+    def __init__(self, linear):
+        super().__init__()
+        self.linear = torch.nn.Linear(linear.in_features, linear.out_features, bias=linear.bias is not None,
+                                      device="meta")
+        self.linear.weight = linear.weight
+        if linear.bias is not None:
+            self.linear.bias = torch.nn.Parameter(linear.bias.detach() * self.SCALE, requires_grad=False)
+
+    def forward(self, x):
+        return self.linear(x * self.SCALE)
+
+
+class ScaledLinearAttention(torch.nn.Module):
+    """First-chunk linear attention whose token sums stay within the FP16 range.
+
+    Numerator and denominator both carry a factor 1/N, which cancels. The factor is
+    split around the matmul so neither the inputs nor the accumulated sums get extreme.
+    """
+
+    PRE = 1 / 64
+    EPS = 1e-4  # Upstream's 1e-15 is zero in FP16; 1/EPS must stay finite.
+
+    def __init__(self, attn):
+        super().__init__()
+        self.qkv, self.q_norm, self.k_norm = attn.qkv, attn.q_norm, attn.k_norm
+        self.kernel_func, self.proj, self.dim = attn.kernel_func, attn.proj, attn.dim
+
+    def forward(self, x, HW=None, rotary_emb=None, save_kv_cache=False, kv_cache=None):
+        # Cached sums are unscaled upstream, so mixing them in would be wrong.
+        if save_kv_cache or any(value is not None for value in kv_cache):
+            raise ValueError("The FP16-safe attention does not support history or cache updates")
+        b, n, c = x.shape
+        q, k, v = self.qkv(x).reshape(b, n, 3, c).unbind(2)
+        q, k, v = (t.transpose(-1, -2).reshape(b, c // self.dim, self.dim, n)
+                   for t in (self.q_norm(q), self.k_norm(k), v))
+        q, k = self.kernel_func(q), self.kernel_func(k) * self.PRE
+        q_rotated, k_rotated = (rotate_pairs(t.transpose(-2, -1), rotary_emb).transpose(-2, -1) for t in (q, k))
+        post = 1 / (n * self.PRE)
+        k_mean = k.sum(dim=-1, keepdim=True).transpose(-2, -1) * post
+        vk = torch.matmul(v, k_rotated.transpose(-1, -2)) * post
+        out = torch.matmul(vk, q_rotated) * (1 / (k_mean @ q + self.EPS))
+        return self.proj(out.reshape(b, c, n).permute(0, 2, 1)), kv_cache
+
+
+def make_fp16_safe(block):
+    """Swap the overflowing operations of a captured block without modifying its weights."""
+    if not (type(block.attn).__name__ == "CachedCausalAttention"
+            and all(type(m).__name__ == "RMSNorm" for m in
+                    (block.attn.q_norm, block.attn.k_norm, block.cross_attn.q_norm, block.cross_attn.k_norm))):
+        raise ValueError("Unrecognized upstream block; FP16 rewrite not applied")
+    for attention in (block.attn, block.cross_attn):
+        attention.q_norm = ScaledRMSNorm(attention.q_norm)
+        attention.k_norm = ScaledRMSNorm(attention.k_norm)
+    block.attn = ScaledLinearAttention(block.attn)
+    block.cross_attn.q_linear = ScaledInputLinear(block.cross_attn.q_linear)
 
 
 class BlockCaptured(Exception):
@@ -84,6 +173,11 @@ def export_probe(out, profile, repo, files):
         ref = block(*inputs)
         if not torch.isfinite(ref).all():
             raise ValueError("Non-finite Torch FP32 reference")
+        # The reference above is the untouched upstream block.
+        make_fp16_safe(block.block)
+        rewrite_error = relative_rmse(block(*inputs).numpy(), ref.numpy())
+        if rewrite_error > 1e-3:
+            raise ValueError(f"FP16-safe rewrite differs from upstream in FP32: relative RMSE {rewrite_error:.2e}")
         traced = torch.jit.trace(block, inputs)
     # The legacy SANA/mmcv imports must finish before Core ML Tools imports
     # optional frameworks and registers their lazy modules.
@@ -98,7 +192,7 @@ def export_probe(out, profile, repo, files):
                            compute_precision=ct.precision.FLOAT16, minimum_deployment_target=ct.target.iOS18,
                            skip_model_load=True)
     converted.save(str(out / "fp16.mlpackage"))
-    quantizer = opt.OpLinearQuantizerConfig(mode="linear_symmetric", dtype="int8", granularity="per_tensor",
+    quantizer = opt.OpLinearQuantizerConfig(mode="linear_symmetric", dtype="int8", granularity="per_channel",
                                             weight_threshold=512)
     quantized = opt.linear_quantize_weights(converted, config=opt.OptimizationConfig(
         op_type_configs={"linear": quantizer, "conv": quantizer}))
@@ -112,8 +206,11 @@ def export_probe(out, profile, repo, files):
          "input_shapes": {name: list(t.shape) for name, t in zip(INPUTS, inputs)},
          "asset": assets.LONG_DIT[:2], "upstream_commit": assets.SOURCES["longsana"],
          "implementation_sha256": implementation_hash(), "coremltools": ct.__version__,
-         "compressed_ops": num_compressed, "weight_policy": "per-tensor int8 on linear and conv weights",
+         "compressed_ops": num_compressed, "weight_policy": "per-channel int8 on linear and conv weights",
          "minimum_deployment_target": "iOS18/macOS15",
+         "fp16_rewrite": ("peak-scaled RMSNorm, token-mean linear attention, scaled cross-attention "
+                          "query input; equivalent up to epsilon terms"),
+         "fp16_rewrite_fp32_relative_rmse": rewrite_error,
          "reference": "PyTorch FP32 block, input activations captured from native BF16 first chunk"})
 
 
