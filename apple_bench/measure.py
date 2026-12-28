@@ -21,6 +21,8 @@ class Meter:
     def stage(self, name):
         self.sync()
         start = time.perf_counter()
+        if name == "prompt_to_rgb":
+            self.clip_start = start
         yield
         self.sync()
         self.times[name] = self.times.get(name, 0.) + time.perf_counter() - start
@@ -28,6 +30,12 @@ class Meter:
 
     def count_calls(self, module, operation):
         def observe(_module, args, kwargs):
+            # Probe only: the sampler has produced x0 just before the cache write.
+            if (getattr(self, "prefix_probe", False) and kwargs.get("save_kv_cache", False)
+                    and "first_latent_chunk" not in self.times):
+                self.sync()
+                self.times["first_latent_chunk"] = time.perf_counter() - self.clip_start
+                self.memory_samples.append({"after": "first_latent_chunk", **self.memory()})
             value = args[0] if args else next((kwargs.get(key) for key in
                         ("hidden_states", "noisy_image_or_video", "x") if kwargs.get(key) is not None), None)
             self.calls.append({"shape": list(value.shape) if value is not None else None,

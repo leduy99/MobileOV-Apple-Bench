@@ -1,5 +1,8 @@
 # Agent Tasks: MacBook Pro M4
 
+For the follow-up decoder and student experiments use [MAC_NEXT.md](MAC_NEXT.md)
+instead of repeating this first-round workflow.
+
 Collect real **MacBook** latency and memory measurements for Duy. This is not
 VBench, training, or iPhone profiling. Do not use `sudo`, install system tools,
 change OS settings, clear existing caches, or upload results without the owner.

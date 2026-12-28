@@ -7,7 +7,7 @@ import subprocess
 
 SOURCES = {"longsana": "95c9e7c4a9f4645646b48fb81273af6b30a14246",
            "sv2": "1920740ae3b16d82f89b8592a2c3677068ebe956"}
-MODELS = ("longsana7", "longsana20", "sana-ltx", "sv2")
+MODELS = ("longsana7", "longsana10", "longsana12", "longsana20", "sana-ltx", "sv2")
 GEMMA = ("Efficient-Large-Model/gemma-2-2b-it", "569d9809d0c8b6722d4d31b5a77a2ec7a400650a",
          ("*.json", "*.safetensors", "tokenizer.model", "chat_template.jinja"))
 LONG_DIT = ("Efficient-Large-Model/SANA-Video_2B_480p_LongLive",

@@ -1,9 +1,27 @@
 """Small, scoped substitutions for the two pinned upstream PyTorch runners."""
 
 import inspect
+from importlib.util import find_spec
+import sys
 import textwrap
+from types import ModuleType
 
 import torch
+
+
+def skip_unused_dc_ae():
+    """The pinned builder eagerly imports a CUDA-only codec we never select."""
+    if find_spec("triton") is not None:
+        return
+
+    class DisabledCodec:
+        def __init__(self, *args, **kwargs):
+            raise RuntimeError("DC-AE needs Triton and is not a benchmark decoder")
+
+    name = "diffusion.model.dc_ae.efficientvit.ae_model_zoo"
+    stub = ModuleType(name)
+    stub.DCAE_HF = stub.DCAEWithTemporal_HF = DisabledCodec
+    sys.modules.setdefault(name, stub)
 
 
 def rotate_pairs(values, packed):
@@ -17,6 +35,12 @@ def replace_function(fn, old, new):
     if source.count(old) != 1:
         raise ValueError(f"Unrecognized upstream function: {fn.__qualname__}")
     namespace = fn.__globals__.copy()
+    if fn.__qualname__ == "CachedCausalAttention.forward":
+        # Residual width stays fixed. A narrowed QKV has fewer complete heads.
+        line = "B, N, C = x.shape"
+        if source.count(line) != 1:
+            raise ValueError("Unexpected cached attention layout")
+        source = source.replace(line, "B, N, _ = x.shape\n    C = self.qkv.out_features // 3")
     namespace["_bench_rotate_pairs"] = rotate_pairs
     # Do not mutate the checkout or replace torch APIs globally.
     exec(compile(source.replace(old, new), inspect.getfile(fn), "exec"), namespace)

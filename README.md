@@ -1,5 +1,9 @@
 # Mobile-OV Apple Benchmark
 
+**Next Mac session: [MAC_NEXT.md](MAC_NEXT.md)** — paired Wan vs TAEW2.1,
+then 7/10/12-block unrecovered LongSANA timing. The earlier
+[M4 Max report](REPORT_M4_MAX.md) is historical, not the new baseline.
+
 Measure **text prompt to decoded RGB video** and transformer block timings on a
 real Apple Silicon Mac. This is a performance benchmark, not VBench, training,
 or a claim about iPhone latency. No credentials or private checkpoints are needed.

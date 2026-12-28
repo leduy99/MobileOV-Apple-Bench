@@ -1,5 +1,8 @@
 # On-device benchmark handoff
 
+**Round 2 / student and decoder / scripts/student_m4.sh:** Read [MAC_NEXT.md](MAC_NEXT.md)
+first and follow only that workflow. Do not rerun the four-model handoff.
+
 **MacBook Pro M4:** Follow [M4_HANDOFF.md](M4_HANDOFF.md) instead of the generic
 commands below. It defines the agreed order, M4 launcher, optional Core ML
 probe and first checkpoint to send back. Do not run both workflows.

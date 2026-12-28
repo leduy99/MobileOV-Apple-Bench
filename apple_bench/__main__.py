@@ -34,6 +34,10 @@ class Workload:
 
 
 def workload(model, profile):
+    if profile == "prefix":
+        if not model.startswith("longsana"):
+            raise ValueError("Single-chunk probe is LongSANA only")
+        return Workload(512, 288, 41, 16, 4)
     steps = 4 if model.startswith("longsana") else (2 if profile == "smoke" else 50)
     return Workload(256, 160, 41, 16, steps) if profile == "smoke" else Workload(512, 288, 81, 16, steps)
 
@@ -148,6 +152,10 @@ def run(args, out):
     params = workload(args.model, args.profile)
     repo = assets.source(ROOT, args.model)
     files = assets.paths_for(args.cache, args.model, "offline")
+    tiny = None
+    if args.decoder == "taew2_1":
+        from . import tiny as tiny_module
+        tiny = tiny_module.prepare(ROOT)
     manifest = {"host": check, "backend": "pytorch-mps", "model": args.model, "profile": args.profile,
                 "workload": asdict(params), "batch": 1, "precision": f"mixed_{args.dtype}_fp32_not_int8",
                 "software": {k: version(k) for k in ("torch", "diffusers", "transformers", "huggingface-hub")},
@@ -159,6 +167,11 @@ def run(args, out):
                 "cpu_fallback": False, "previews": args.previews, "block_profile": args.blocks,
                 "thermal_state_before_run": command("pmset", "-g", "therm"),
                 "memory_note": "Process RSS high-water and stage-boundary MPS samples; do not add them."}
+    manifest.update(decoder=args.decoder, save_pairs=args.save_pairs)
+    if tiny is not None:
+        manifest["tiny_revision"] = tiny_module.REV
+        manifest["assets"].pop("vae")
+        manifest["assets"]["tiny"] = tiny_module.FILES
     dump(out / "contract.json", manifest)
     sync = torch.mps.synchronize
 
@@ -169,7 +182,7 @@ def run(args, out):
     sync()
     started = time.perf_counter()
     adapter = (DiffusersLTX(files, torch.device("mps"), dtype) if args.model == "sana-ltx" else
-               Native(args.model, repo, files, torch.device("mps"), dtype))
+               Native(args.model, repo, files, torch.device("mps"), dtype, tiny=tiny))
     sync()
     load_time = time.perf_counter() - started
     load_mem = sample_mem()
@@ -181,6 +194,7 @@ def run(args, out):
         torch.mps.manual_seed(seed)
         generator = torch.Generator(device="cpu").manual_seed(seed)
         meter = Meter(sync, sample_mem, adapter.blocks if kind == "blocks" else ())
+        meter.prefix_probe = args.profile == "prefix"
         with torch.inference_mode(), meter.stage("prompt_to_rgb"):
             latent, decoded = adapter.generate(PROMPTS[prompt_index], params, generator, meter)
             with meter.stage("rgb_transfer"):
@@ -189,17 +203,25 @@ def run(args, out):
                 rgb = ((decoded[0].permute(1, 2, 3, 0).float() * 127.5 + 127.5)
                        .clamp(0, 255).to(torch.uint8).cpu().numpy())
         validate_calls(args.model, params, meter.calls)
+        if meter.prefix_probe and "first_latent_chunk" not in meter.times:
+            raise ValueError("First latent boundary not observed")
+        # Outside the latency interval; compare raw latents, not lossy MP4 files.
+        if args.model.startswith("longsana"):
+            latent_hash = sha256(latent.detach().float().cpu().contiguous().numpy().tobytes()).hexdigest()
         if not bool(torch.isfinite(decoded).all().item()) or not bool(torch.isfinite(latent).all().item()):
             raise ValueError(f"Non-finite video or latents with {args.dtype}; no latency summary emitted")
-        if args.previews and kind == "cold":
+        if args.previews and (kind == "cold" or (args.save_pairs and kind == "warm" and repeat == 0)):
             with meter.stage("mp4_encode"):
-                record_video(out / "preview.mp4", rgb, params.fps)
+                preview = "preview.mp4" if kind == "cold" else f"prompt-{prompt_index}.mp4"
+                record_video(out / preview, rgb, params.fps)
         end_mem = sample_mem()
         swap_growth = end_mem["system_swap_used_bytes"] - base_mem["system_swap_used_bytes"]
         row = {"kind": kind, "prompt_index": prompt_index, "repeat": repeat, "seed": seed,
                "seconds": meter.times, "forwards": meter.calls, "blocks": dict(meter.block_times),
                "memory_samples": meter.memory_samples, "memory_after": end_mem,
                "system_swap_growth_bytes": swap_growth}
+        if args.model.startswith("longsana"):
+            row["latent_sha256"] = latent_hash
         dump(out / f"{kind}-{repeat}-{prompt_index}.json", row)
         print(f"{kind} {repeat}/{prompt_index}: {meter.times['prompt_to_rgb']:.2f}s, "
               f"{len(meter.calls)} DiT calls", flush=True)
@@ -241,13 +263,19 @@ def summarize(paths):
            or r["precision"] != first["precision"] or r["mps_fraction"] != first["mps_fraction"]
            for r in rows):
         raise ValueError("Compare only matching non-smoke runs on the same host/backend/software/workload")
-    print("| Model | Steps | DiT calls (cache) | Load (s) | First clip (s) | Warm median (s) | Observed MPS driver GiB |\n"
-          "| --- | ---: | ---: | ---: | ---: | ---: | ---: |")
+    print("| Model / decoder | Steps | DiT calls (cache) | Load (s) | First clip (s) | Warm median (s) | "
+          "Denoise (s) | Decode (s) | Observed MPS driver GiB |\n"
+          "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
     for r in rows:
         seconds = r["warm_latency_seconds"]["prompt_to_rgb"]["median"]
-        print(f"| {r['model']} | {r['workload']['steps']} | {r['forwards_per_clip']} ({r['cache_updates_per_clip']}) | "
+
+        def stage(key):
+            item = r["warm_latency_seconds"].get(key)
+            return f"{item['median']:.2f}" if item else "n/a"
+
+        print(f"| {r['model']} / {r.get('decoder', 'native')} | {r['workload']['steps']} | {r['forwards_per_clip']} ({r['cache_updates_per_clip']}) | "
               f"{r['model_load_seconds']:.2f} | {r['cold_seconds']['prompt_to_rgb']:.2f} | {seconds:.2f} | "
-              f"{r['mps_driver_max_observed_bytes'] / 2**30:.2f} |")
+              f"{stage('denoise')} | {stage('vae')} | {r['mps_driver_max_observed_bytes'] / 2**30:.2f} |")
 
 
 def main():
@@ -261,7 +289,9 @@ def main():
     report.add_argument("summary", type=Path, nargs="+")
     launch = sub.choices["run"]
     launch.add_argument("--out", required=True, type=Path)
-    launch.add_argument("--profile", choices=("smoke", "matched"), default="smoke")
+    launch.add_argument("--profile", choices=("smoke", "matched", "prefix"), default="smoke")
+    launch.add_argument("--decoder", choices=("native", "taew2_1"), default="native")
+    launch.add_argument("--save-pairs", action="store_true", help="Save first warm previews for each prompt")
     launch.add_argument("--dtype", choices=("bf16", "fp16"), default="bf16")
     launch.add_argument("--prompts", type=int, choices=(1, 2, 3), default=1)
     launch.add_argument("--repeats", type=int, choices=range(1, 11), default=1)
@@ -271,6 +301,11 @@ def main():
     launch.add_argument("--mps-fraction", type=float, default=0.70)
     launch.add_argument("--allow-low-memory-sv2", action="store_true")
     args = parser.parse_args()
+    if args.action == "run":
+        if args.decoder != "native" and not args.model.startswith("longsana"):
+            parser.error("Tiny Wan 2.1 decoder requires LongSANA")
+        if args.save_pairs and not args.previews:
+            parser.error("--save-pairs requires --previews")
     if args.action == "doctor":
         print(json.dumps(doctor(), indent=2))
     elif args.action == "summarize":

@@ -9,6 +9,7 @@ import sys
 import torch
 
 from . import portable
+from .student import COUNTS, SHAPES, positions, prune
 
 
 KEEP = (0, 3, 6, 10, 13, 16, 19)
@@ -25,6 +26,7 @@ LTX_NEGATIVE = ("A chaotic sequence with misshapen, deformed limbs in heavy moti
 def native_imports(repo, family):
     os.environ["DISABLE_XFORMERS"] = "1"
     sys.path.insert(0, str(repo))
+    portable.skip_unused_dc_ae()
     import pyrallis
     import diffusion.model.nets  # noqa: F401 (registers the pinned DiTs)
     from diffusion.model.builder import build_model, get_vae, vae_decode
@@ -79,9 +81,14 @@ def load_native_dit(name, config, build, init_config, empty, path, device, dtype
     if set(missing) - {"pos_embed"} or unexpected or any(p.is_meta for p in model.parameters()):
         raise ValueError(f"Checkpoint mismatch: missing={missing}; unexpected={unexpected}")
     count = sum(p.numel() for p in model.parameters())
-    if count != EXPECTED[name]:
-        raise ValueError(f"Parameter count mismatch: {count:,} != {EXPECTED[name]:,}")
+    expected = EXPECTED["longsana20" if name in SHAPES else name]
+    if count != expected:
+        raise ValueError(f"Parameter count mismatch: {count:,} != {expected:,}")
     del payload, state
+    if name in SHAPES:
+        prune(model, name)
+        if sum(p.numel() for p in model.parameters()) != COUNTS[name]:
+            raise ValueError("Unexpected student tensor layout")
     portable.pack_rope(model)
     return model.eval().requires_grad_(False).to(device=device, dtype=dtype)
 
@@ -94,7 +101,7 @@ def source_negative(repo):
 
 
 class Native:
-    def __init__(self, name, repo, assets, device, dtype, *, load_decoder=True):
+    def __init__(self, name, repo, assets, device, dtype, *, load_decoder=True, tiny=None):
         from transformers import AutoModel, AutoTokenizer
 
         self.is_long = name.startswith("longsana")
@@ -110,23 +117,35 @@ class Native:
         self.vae_dtype = torch.float32 if self.is_long else dtype
         if not self.is_long:
             self.config.vae.use_causal_encode = False
-        self.vae = (get_vae(self.config.vae.vae_type, str(assets["vae"]), device=device,
-                            dtype=self.vae_dtype, config=self.config.vae) if load_decoder else None)
-        if self.vae is not None:
+        self.tiny = tiny is not None
+        if self.tiny:
+            if not self.is_long or not load_decoder:
+                raise ValueError("TAEW2.1 requires LongSANA decoding")
+            from .tiny import load_tiny, decode
+            self.vae = load_tiny(tiny, device)
+            self.decode_vae = decode
+        elif load_decoder:
+            self.vae = get_vae(self.config.vae.vae_type, str(assets["vae"]), device=device,
+                               dtype=self.vae_dtype, config=self.config.vae)
             decoder = self.vae.model.decoder if self.is_long else None
             portable.drain_after([*decoder.middle, *decoder.upsamples, decoder.head] if self.is_long
                                  else portable.ltx_decoder_layers(self.vae))
+        else:
+            self.vae = None
         self.negative_prompt = None if self.is_long else source_negative(repo)
         self.chi = "\n".join(self.config.text_encoder.chi_prompt)
         self.length = self.config.text_encoder.model_max_length
         self.selection = [0] + list(range(1 - self.length, 0))
         self.info = {
-            "dit_parameters": EXPECTED[name], "blocks": len(self.dit.blocks),
-            "kept_original_blocks": list(KEEP) if name == "longsana7" else None,
+            "dit_parameters": sum(p.numel() for p in self.dit.parameters()), "blocks": len(self.dit.blocks),
+            "kept_original_blocks": (list(positions(20, SHAPES[name][0])) if name in SHAPES else
+                                     list(KEEP) if name == "longsana7" else None),
+            "unrecovered": name in SHAPES or name == "longsana7",
+            "student_depth_heads_ffn": SHAPES.get(name),
             "dit_dtype": str(dtype), "text_dtype": str(dtype), "vae_dtype": str(self.vae_dtype),
             "sampler": "LongLive flow Euler" if self.is_long else "native DPM Solver (base SV2 checkpoint)",
             "cfg": 1 if self.is_long else 8, "motion_score": 10 if self.is_long else SV2_MOTION,
-            "vae_gpu_drain": "after each decoder layer",
+            "vae_gpu_drain": "sequential TAEW2.1" if self.tiny else "after each decoder layer",
         }
 
     @property
