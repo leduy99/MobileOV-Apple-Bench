@@ -74,6 +74,10 @@ def install(family):
         '        return x_out.type_as(hidden_states)',
         'return _bench_rotate_pairs(hidden_states.transpose(-2, -1), freqs).transpose(-2, -1)',
     )
+    # MPS attention can return a non-contiguous layout, which view rejects.
+    for cls in (blocks.MultiHeadCrossAttention, blocks.MultiHeadCrossAttentionImageEmbed,
+                blocks.MultiHeadCrossVallinaAttention):
+        cls.forward = replace_function(cls.forward, "x = x.view(B, -1, C)", "x = x.reshape(B, -1, C)")
     cls = sampler.SanaModelWrapper
     cls._convert_flow_pred_to_x0 = replace_function(
         cls._convert_flow_pred_to_x0, "lambda x: x.double().to(flow_pred.device)",
