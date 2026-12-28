@@ -11,7 +11,7 @@ from apple_bench.__main__ import summarize, validate_calls, workload
 from apple_bench.assets import requirements
 from apple_bench.measure import Meter, aggregate, aggregate_blocks
 from apple_bench.models import KEEP, sliced_weights
-from apple_bench.portable import rotate_pairs
+from apple_bench.portable import drain_after, rotate_pairs
 
 
 class BenchmarkTests(unittest.TestCase):
@@ -24,6 +24,14 @@ class BenchmarkTests(unittest.TestCase):
                                        * complex_freqs).flatten(-2).float()
         actual = rotate_pairs(x, torch.view_as_real(complex_freqs).flatten(-2).float())
         torch.testing.assert_close(reference, actual)
+
+    def test_drain_waits_after_each_layer_without_changing_output(self):
+        layers = torch.nn.Sequential(torch.nn.Linear(4, 4), torch.nn.SiLU())
+        x = torch.ones(2, 4)
+        reference, waits = layers(x), []
+        drain_after(layers, lambda: waits.append(1))
+        self.assertTrue(torch.equal(reference, layers(x)))
+        self.assertEqual(len(waits), 2)
 
     def test_pruning_remaps_only_selected_layers(self):
         state = {f"blocks.{index}.weight": index for index in range(20)} | {"shared": -1}
@@ -62,6 +70,31 @@ class BenchmarkTests(unittest.TestCase):
         a, b = aggregate_blocks(row)
         self.assertEqual((a["calls"], a["median_ms"], a["cache_update"]), (2, 3., False))
         self.assertEqual((b["calls"], b["median_ms"], b["cache_update"]), (1, 6., True))
+
+    def test_meter_times_blocks_called_through_sublayers(self):
+        class Block(torch.nn.Module):
+            def forward_attn_sublayer(self, x):
+                return x + 1
+
+            def forward_mlp_sublayer(self, x):
+                return x * 2
+
+        class Model(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.blocks = torch.nn.ModuleList([Block(), Block()])
+
+            def forward(self, x):
+                for block in self.blocks:
+                    x = block.forward_mlp_sublayer(block.forward_attn_sublayer(x))
+                return x
+
+        model = Model()
+        meter = Meter(lambda: None, lambda: {}, model.blocks)
+        out = meter.count_calls(model, lambda: [model(torch.ones(1, 3)) for _ in range(2)][-1])
+        self.assertTrue(torch.equal(out, torch.full((1, 3), 10.)))
+        self.assertEqual({k: [r["forward"] for r in v] for k, v in meter.block_times.items()}, {0: [0, 1], 1: [0, 1]})
+        self.assertNotIn("forward_attn_sublayer", vars(model.blocks[0]))
 
     def test_compute_median_excludes_cold_and_block_pass(self):
         metrics = aggregate([{"kind": kind, "seconds": {"total": n}}
