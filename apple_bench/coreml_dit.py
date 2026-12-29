@@ -49,6 +49,27 @@ def check_errors(rows, limit, stage):
         raise ValueError(f"{stage}: worst relative RMSE {worst:.5f} exceeds {limit}; inspect parity.json")
 
 
+def to_coreml(traced, feeds, outputs):
+    import coremltools as ct
+    from coremltools.converters.mil import Builder as mb
+    from coremltools.converters.mil.frontend.torch.ops import _get_inputs
+    from coremltools.converters.mil.frontend.torch.torch_op_registry import register_torch_op
+
+    # Core ML Tools 9.0 maps 1/x to inverse, i.e. 1/(x + 1e-4). LongSANA attention
+    # denominators reach about 1e-8, so that hidden epsilon changes the result.
+    @register_torch_op(override=True)
+    def reciprocal(context, node):
+        x = _get_inputs(context, node, expected=1)[0]
+        context.add(mb.real_div(x=1., y=x, name=node.name))
+
+    mixed = ct.transform.FP16ComputePrecision(op_selector=lambda op: op.op_type in {"linear", "conv"})
+    return ct.convert(traced, source="pytorch", convert_to="mlprogram",
+                      inputs=[ct.TensorType(name=k, shape=v.shape, dtype=np.float32) for k, v in feeds.items()],
+                      outputs=[ct.TensorType(name=k, dtype=np.float32) for k in outputs],
+                      compute_precision=mixed, minimum_deployment_target=ct.target.iOS18,
+                      skip_model_load=True)
+
+
 @torch.no_grad()
 def export(out, name, cfg, repo, files, data, index):
     dit = load_native_dit(name, *native_imports(repo, "longsana")[:4], files["dit"],
@@ -66,12 +87,7 @@ def export(out, name, cfg, repo, files, data, index):
 
     import coremltools as ct
 
-    mixed = ct.transform.FP16ComputePrecision(op_selector=lambda op: op.op_type in {"linear", "conv"})
-    converted = ct.convert(traced, source="pytorch", convert_to="mlprogram",
-                           inputs=[ct.TensorType(name=k, shape=v.shape, dtype=np.float32) for k, v in feeds.items()],
-                           outputs=[ct.TensorType(name=k, dtype=np.float32) for k in OUTPUTS],
-                           compute_precision=mixed, minimum_deployment_target=ct.target.iOS18,
-                           skip_model_load=True)
+    converted = to_coreml(traced, feeds, OUTPUTS)
     converted.save(str(out / "fp16.mlpackage"))
     return {"chunk": index, "inputs": {k: list(v.shape) for k, v in feeds.items()},
             "coremltools": ct.__version__, "fp32_rewrite_errors": pairs}
@@ -109,6 +125,8 @@ def graph_audit(model, depth):
     for fn in model.get_spec().mlProgram.functions.values():
         for block in fn.block_specializations.values():
             for op in block.operations:
+                if op.type == "inverse":
+                    raise ValueError("Core ML inverse adds a hidden epsilon; convert 1/x as real_div")
                 if op.type not in counts:
                     continue
                 if op.outputs[0].type.tensorType.dataType != expected[op.type]:
