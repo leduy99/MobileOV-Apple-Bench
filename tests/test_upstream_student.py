@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import unittest
 
+import numpy as np
 import torch
 
 from apple_bench import assets
@@ -45,6 +46,29 @@ class PinnedTests(unittest.TestCase):
                 self.assertTrue(torch.isfinite(y).all())
                 self.assertEqual(state[0].shape[1], heads)
                 self.assertIsNotNone(state[2])
+
+    def test_two_chunk_coreml_adapter_with_pinned_sampler(self):
+        from apple_bench.dit_graph import OUTPUTS, TIMES
+        from apple_bench.dit_rollout import CoreMLDiT
+
+        class Stub:
+            def predict(self, inputs):
+                # Each cache carries the step that produced it. No reference
+                # trajectories are present in data; the second chunk must use it.
+                if inputs["noisy"].shape[2] == 10:
+                    np.testing.assert_array_equal(inputs["vk_in"], np.full((8, 1), 11))
+                value = inputs["time_features"].item() + inputs["noisy"].shape[2]
+                return dict(flow=inputs["noisy"] * .4, **{
+                    k: np.full((8, 1), value, dtype=np.float32) for k in OUTPUTS[1:]})
+
+        data = {f"time{t}": np.array([t], dtype=np.float32) for t in TIMES}
+        noise = np.ones((1, 16, 21, 2, 2), dtype=np.float32)
+        data.update(condition=noise, mask=noise, noise=noise, latent=noise.copy())
+        adapter = CoreMLDiT([Stub(), Stub()], 8, data)
+        a, b = adapter.run(2026), adapter.run(2026)
+        self.assertEqual(a["latent_relative_rmse"], b["latent_relative_rmse"])
+        self.assertGreater(a["latent_relative_rmse"], 0.)
+        self.assertEqual([row["time"] for row in a["calls"]], list(TIMES) * 2)
 
     @unittest.skipUnless(torch.backends.mps.is_available(), "Needs an Apple GPU")
     def test_cross_attention_runs_on_mps(self):

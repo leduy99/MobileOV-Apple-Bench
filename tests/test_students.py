@@ -6,7 +6,7 @@ import unittest
 import torch
 
 from apple_bench.__main__ import validate_calls, workload
-from apple_bench.assets import requirements
+from apple_bench.assets import MODELS, requirements
 from apple_bench.pair import compare
 from apple_bench.measure import Meter
 from apple_bench.student import SHAPES, positions
@@ -34,13 +34,19 @@ class StudentTests(unittest.TestCase):
             self.assertEqual((indices[0], indices[-1]), (0, 19))
             self.assertEqual(len(set(indices)), depth)
             self.assertEqual(sorted(indices), list(indices))
-            self.assertLess(heads, 20)
-            self.assertLess(ffn, 6720)
+            self.assertIn(name, MODELS)
+            self.assertLessEqual(heads, 20)
+            self.assertLessEqual(ffn, 6720)
             cfg = workload(name, "prefix")
             self.assertEqual((cfg.width, cfg.height, cfg.frames), (512, 288, 41))
             validate_calls(name, cfg, [{"device": "mps", "cache_update": i == 4} for i in range(5)])
         with self.assertRaises(ValueError):
             workload("sv2", "prefix")
+
+    def test_round3_preserves_all_heads(self):
+        self.assertEqual(SHAPES["longsana8"], (8, 20, 6720))
+        self.assertEqual(SHAPES["longsana10ffn"], (10, 20, 3712))
+        self.assertEqual(SHAPES["longsana10"], (10, 14, 4608))
 
     def test_decoder_layout_range_and_offline_guard(self):
         class Fake:

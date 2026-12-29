@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [[ $# != 2 || ! "$1" =~ ^[a-zA-Z0-9_-]+$ ]]; then
-  echo "Usage: bash scripts/student_m4.sh TAG smoke|pilot|teacher|students|control7|prefix|report" >&2
+  echo "Usage: bash scripts/student_m4.sh TAG smoke|pilot|teacher|students|control7|prefix|report|r3-smoke|r3-pilot|r3-matched|r3-prefix" >&2
   exit 2
 fi
 [[ "$(uname -s)-$(uname -m)" == Darwin-arm64 && -x .venv/bin/python && -f results/doctor.json ]] || {
@@ -31,7 +31,10 @@ run() {
   case "$stage" in
     smoke) opts=(--profile smoke --previews) ;;
     pilot) opts=(--profile matched --previews) ;;
-    matched) opts=(--profile matched --prompts 3 --repeats 2 --previews --save-pairs) ;;
+    matched)
+      opts=(--profile matched --prompts 3 --repeats 2 --previews --save-pairs)
+      if [[ "$model" == longsana8 || "$model" == longsana10ffn ]]; then opts+=(--blocks); fi
+      ;;
     prefix) opts=(--profile prefix --prompts 3) ;;
     *) exit 2 ;;
   esac
@@ -49,6 +52,20 @@ run() {
 }
 
 case "$2" in
+  r3-smoke|r3-pilot|r3-matched|r3-prefix)
+    stage="${2#r3-}"
+    for model in longsana8 longsana10ffn; do
+      case "$stage" in
+        pilot) test -s "$base/$model-taew2_1-smoke/summary.json" ;;
+        matched|prefix) test -s "$base/$model-taew2_1-pilot/summary.json" ;;
+      esac
+      run "$model" taew2_1 "$stage"
+    done
+    if [[ "$stage" == matched ]]; then
+      "$py" -m apple_bench summarize "$base"/{longsana8,longsana10ffn}-taew2_1-matched/summary.json \
+        | tee "$base/r3-comparison.md"
+    fi
+    ;;
   smoke|pilot|teacher)
     stage="$2"
     if [[ "$2" == teacher ]]; then stage=matched; fi

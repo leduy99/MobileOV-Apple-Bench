@@ -1,5 +1,9 @@
 # On-device benchmark handoff
 
+**Current task: [MAC_ROUND3.md](MAC_ROUND3.md).** Follow that file only.
+Run both new MPS students and the full two-chunk Core ML DiT comparison.
+The Round 2 and original instructions below are historical.
+
 **Round 2 / student and decoder / scripts/student_m4.sh:** Read [MAC_NEXT.md](MAC_NEXT.md)
 first and follow only that workflow. Do not rerun the four-model handoff.
 

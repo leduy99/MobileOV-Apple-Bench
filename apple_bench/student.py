@@ -6,8 +6,10 @@ from torch import nn
 
 # Keep the residual and cross-attention widths. Select a reproducible uniform
 # subset, not a claim about which channels are most important for motion.
-SHAPES = {"longsana10": (10, 14, 4608), "longsana12": (12, 12, 4096)}
-COUNTS = {"longsana10": 848_912_064, "longsana12": 943_943_104}
+SHAPES = {"longsana10": (10, 14, 4608), "longsana12": (12, 12, 4096),
+          "longsana8": (8, 20, 6720), "longsana10ffn": (10, 20, 3712)}
+COUNTS = {"longsana10": 848_912_064, "longsana12": 943_943_104,
+          "longsana8": 850_460_864, "longsana10ffn": 848_728_384}
 
 
 def positions(total, keep):
@@ -57,6 +59,7 @@ def prune(model, name):
         raise ValueError("Student screen requires the original 20 blocks")
     keep = positions(20, depth)
     model.blocks = nn.ModuleList([model.blocks[i] for i in keep])
-    for block in model.blocks:
-        narrow(block, heads, ffn)
+    if (heads, ffn) != (20, 6720):
+        for block in model.blocks:
+            narrow(block, heads, ffn)
     return list(keep)

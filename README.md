@@ -1,20 +1,23 @@
 # Mobile-OV Apple Benchmark
 
-**Next Mac session: [MAC_NEXT.md](MAC_NEXT.md)** — paired Wan vs TAEW2.1,
-then 7/10/12-block unrecovered LongSANA timing. The earlier
-[M4 Max report](REPORT_M4_MAX.md) is historical, not the new baseline.
+**Current Mac session: [MAC_ROUND3.md](MAC_ROUND3.md)**. Compare two
+~850M students with TAEW2.1, then the full two-chunk DiT in Core ML
+(mixed FP16 vs W8 weight compression). See the [Round 2 report](REPORT_M4_MAX_ROUND2.md)
+for the earlier decoder and student results.
 
 Measure **text prompt to decoded RGB video** and transformer block timings on a
 real Apple Silicon Mac. This is a performance benchmark, not VBench, training,
 or a claim about iPhone latency. No credentials or private checkpoints are needed.
 
-**Running for Duy on a MacBook Pro M4? Follow [M4_HANDOFF.md](M4_HANDOFF.md).**
-It contains exact commands and stop/go criteria. Generic instructions are in
+**The original [M4 handoff](M4_HANDOFF.md) is for first-time setup only.**
+Generic instructions are in
 [AGENTS.md](AGENTS.md). Run one model at a time. Xcode is optional for the
 PyTorch/MPS benchmark.
 
 | Runner | What it measures |
 | --- | --- |
+| `longsana8` | 8 blocks, 20 heads, original FFN (850,460,864 parameters) |
+| `longsana10ffn` | 10 blocks, 20 heads, FFN 3712 (848,728,384 parameters); not Round 2 `longsana10` |
 | `longsana7` | 7 retained blocks from the released LongSANA teacher (0.750B DiT); **no recovery**, output may be poor |
 | `longsana20` | Native-size LongSANA (2.057B), four denoise calls plus one cache update per chunk |
 | `sana-ltx` | Released SANA-Video-2B 720p Diffusers pipeline with LTX VAE; no refiner |
