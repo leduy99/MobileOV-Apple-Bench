@@ -1,12 +1,13 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import json
+import platform
 import unittest
 
 import numpy as np
 import torch
 
-from apple_bench.coreml_dit import check_errors, read_contract
+from apple_bench.coreml_dit import check_errors, read_contract, to_coreml
 from apple_bench.dit_graph import (HISTORY, OUTPUTS, SEGMENTS, TIMES, RangeSafeLinear,
                                    pack_cache, unpack_cache, unpatchify)
 from apple_bench.dit_rollout import CoreMLDiT, call_id, compare, example
@@ -27,6 +28,27 @@ class FullDiTTests(unittest.TestCase):
             x = torch.randn(1, 3, 6) * torch.tensor([0., .01, 3.9e6]).reshape(1, 3, 1)
             torch.testing.assert_close(wrapped(x), layer(x))
             self.assertTrue(torch.isinf(x.half()).any())
+
+    @unittest.skipUnless(platform.system() == "Darwin", "Core ML prediction needs macOS")
+    def test_small_reciprocal_keeps_its_value(self):
+        import coremltools as ct
+
+        class Reciprocal(torch.nn.Module):
+            def forward(self, x):
+                return 1 / (x + 1e-8)
+
+        x = torch.tensor([[0., 1e-6, 1e-4, 1.]])
+        expected = Reciprocal()(x).numpy()
+        model = to_coreml(torch.jit.trace(Reciprocal(), x), {"x": x.numpy()}, ["y"])
+        ops = [op.type for fn in model.get_spec().mlProgram.functions.values()
+               for block in fn.block_specializations.values() for op in block.operations]
+        self.assertNotIn("inverse", ops)
+        with TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "reciprocal.mlpackage")
+            model.save(path)
+            for units in (ct.ComputeUnit.CPU_ONLY, ct.ComputeUnit.CPU_AND_GPU):
+                actual = ct.models.MLModel(path, compute_units=units).predict({"x": x.numpy()})["y"]
+                np.testing.assert_allclose(actual, expected, rtol=1e-3)
 
     def test_cache_layout_and_validation(self):
         history = [torch.randn(8, 20, 2, 2), torch.randn(8, 20, 1, 2), torch.randn(8, 16, 1, 4)]
