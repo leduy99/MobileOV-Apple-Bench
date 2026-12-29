@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-if [[ $# != 3 || ! "$1" =~ ^[a-zA-Z0-9_-]+$ || ! "$2" =~ ^(longsana8|longsana10ffn)$ || ! "$3" =~ ^(smoke|matched)$ ]]; then
-  echo "Usage: bash scripts/coreml_dit_m4.sh TAG longsana8|longsana10ffn smoke|matched" >&2
+variants="${4:-all}"
+if [[ $# -lt 3 || $# -gt 4 || ! "$variants" =~ ^(all|fp16_mixed)$ || ! "$1" =~ ^[a-zA-Z0-9_-]+$ || ! "$2" =~ ^(longsana8|longsana10ffn)$ || ! "$3" =~ ^(smoke|matched)$ ]]; then
+  echo "Usage: bash scripts/coreml_dit_m4.sh TAG longsana8|longsana10ffn smoke|matched [all|fp16_mixed]" >&2
   exit 2
 fi
 py=.venv/bin/python
@@ -21,13 +22,23 @@ if [[ ! -s "$base/$2-taew2_1-pilot/summary.json" || "$(cat "$base/run.txt")" != 
   echo "First complete the MPS pilot with this tag, revision and cap." >&2
   exit 1
 fi
-if [[ "$3" == matched && ! -s "$base/coreml/$2/smoke/w8_weights_only/summary.json" ]]; then
-  echo "Run both smoke variants first." >&2
-  exit 1
+actions=(reference export0 export1 fp16_mixed)
+required=(fp16_mixed)
+if [[ "$variants" == all ]]; then
+  actions+=(w8-0 w8-1 w8_weights_only)
+  required+=(w8_weights_only)
+fi
+if [[ "$3" == matched ]]; then
+  for variant in "${required[@]}"; do
+    if [[ ! -s "$base/coreml/$2/smoke/$variant/summary.json" ]]; then
+      echo "Pass the $variant smoke first." >&2
+      exit 1
+    fi
+  done
 fi
 "$py" -c 'import importlib.metadata as m; print("Core ML Tools", m.version("coremltools")); raise SystemExit(0 if m.version("coremltools") == "9.0" else 1)'
 mkdir -p "$root"
-for action in reference export0 export1 fp16_mixed w8-0 w8-1 w8_weights_only; do
+for action in "${actions[@]}"; do
   if [[ -s "$root/$action/summary.json" ]]; then
     echo "Already completed: $root/$action"
     continue
@@ -41,4 +52,4 @@ for action in reference export0 export1 fp16_mixed w8-0 w8-1 w8_weights_only; do
     2>&1 | tee "$root/$action.log"
   test -s "$root/$action/summary.json"
 done
-echo "Verified summaries: $root/{fp16_mixed,w8_weights_only}/summary.json"
+printf 'Verified summary: %s\n' "${required[@]/#/$root/}"
