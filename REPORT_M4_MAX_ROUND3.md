@@ -3,8 +3,9 @@
 Two unrecovered 850M LongSANA slices: prompt to RGB on MPS, then the full cached
 DiT on Core ML. Mac results only: no iPhone estimate and no visual quality claim.
 
-**Status:** MPS is complete. Core ML has no 512x288 timing yet, because neither
-student has passed both smoke variants. No error limit was relaxed.
+**Status:** MPS is complete. On Core ML only 10 FFN with mixed FP16 passed smoke, so it
+is the only 512x288 timing. 8 (mixed FP16) and 10 FFN (W8) failed the numeric checks.
+No error limit was relaxed.
 
 ## 1. Prompt to RGB on MPS
 
@@ -35,6 +36,20 @@ Measured at `1d94a68`.
 | 10 FFN / W8 | **38.2%** | not run | 15% | Failed |
 
 The FP32 rewrite passed for both students (worst 2.2e-6; limit 1%).
+
+### 512x288 timing, 10 FFN mixed FP16
+
+81 frames, ten full DiT calls per run, measured at `19a7977` (local commit `ad9ead7`, same files), which adds an FP16-only
+option to the launcher. One warmup, then three warm runs.
+
+| Student / precision | Load both graphs | Both packages MiB | Sampler | Predict | Worst flow/cache error | Worst latent error | RSS GiB |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 10 FFN / mixed FP16 | 8.2 s | 3245 | 10.99 s (10.84-11.13) | 10.94 s (10.79-11.08) | 1.88% | 2.16% | 5.87 |
+
+- Sampler covers ten DiT calls, scheduling and cache transfer. It **excludes Gemma, decoding
+  and loading**, so it is not a prompt to video time and must not be compared with one.
+- Run times rose slightly in order: 10.42 (warmup), 10.84, 10.99, 11.13 s.
+- CPU + GPU was requested; actual device placement was not measured.
 
 ### Reciprocal fix
 
